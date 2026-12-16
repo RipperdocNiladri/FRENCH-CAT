@@ -1,0 +1,6 @@
+{
+  "name": "FRENCH CAT — AI Security Firewall",
+  "description": "Detect. Test. Protect. Monitor. Glassmorphic AI Security Firewall & LLM Security Platform protecting AI applications against prompt injection, jailbreaks, and unauthorized tool actions.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

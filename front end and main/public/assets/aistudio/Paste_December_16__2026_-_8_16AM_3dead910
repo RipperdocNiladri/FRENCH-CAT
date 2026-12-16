@@ -1,0 +1,1779 @@
+# FRENCH CAT: Copilot Master Prompt
+**Made by Souhardya**
+
+This file has two parts. **Part A** is about this project: the real backend, the new requirements and the work order. **Part B** is the full design specification. Read both completely. Where they differ, **Part A wins**.
+
+---
+
+# PART A: PROJECT RULES
+
+## A1. Your job
+
+Build the FRENCH CAT web frontend in PHP, React, TypeScript, Vite and Tailwind, and connect it to the existing Python backend. I am the frontend developer. Another developer owns the backend.
+
+Workspace layout:
+
+```
+DOOMSNIGHT/
+├── promptshield/     existing Python backend (READ ONLY)
+└── french-cat/       the frontend you will create
+```
+
+Work through the phases in A10, one at a time. After each phase, run it, fix the errors, tell me how to check it, and wait for me to say "next".
+
+## A2. The existing backend
+
+```
+promptshield/
+├── app/            __init__.py, config.py, main.py, pipeline.py, schemas.py, layers/
+├── data/processed/ train.parquet, val.parquet, test.parquet, heldout.parquet
+├── docs/           API_CONTRACT.md
+├── eval/           ablation.py, benchmark_protectai.py, generate_eval_data.py,
+│                   redteam.py, run_judge_and_fp_eval.py, results.json, data/
+├── metrics/        ablation_results.json, baseline_metrics.json,
+│                   judge_and_fp_eval.json, protectai_benchmark.json
+├── models/         attack.index, benign.index, attack_meta.json, baseline.joblib, ...
+├── tests/          test_api, test_chat, test_classifier, test_llm_judge,
+│                   test_normalizer, test_output_guard, test_rules, test_similarity
+├── training/       build_index.py, prepare_data.py, train_baseline.py,
+│                   train_transformer.py, kaggle_train.ipynb
+└── .env, .env.example, README.md, requirements.txt
+```
+
+Before writing any code, read `docs/API_CONTRACT.md`, `app/main.py`, `app/schemas.py`, `app/pipeline.py`, `app/config.py`, `app/layers/`, `tests/test_api.py`, `tests/test_chat.py`, `README.md`, `requirements.txt` and `.env.example`.
+
+Rules:
+- Do not edit, move or delete anything inside `promptshield/`.
+- Do not print or copy the contents of `promptshield/.env`.
+- Do not rewrite backend logic in PHP. All detection happens in Python.
+- Never invent an endpoint, field or verdict value. Take them from the code. If the code and `API_CONTRACT.md` disagree, follow the code and tell me.
+- If the frontend needs something the backend does not offer, say so and use clearly labelled demo data.
+
+## A3. How the frontend connects
+
+```
+Browser (React)  →  PHP /api/...  →  PHP cURL  →  Python backend
+```
+
+The browser never calls Python directly. This keeps keys on the server and avoids CORS problems.
+
+- `app/Services/PromptShieldClient.php`: the only file that knows backend URLs and field names.
+- `app/Http/ApiController.php`: validates input, checks CSRF, calls the client.
+- `resources/js/lib/api.ts`: the only file React uses to talk to PHP, with TypeScript types matching `schemas.py`.
+- `.env`: `BACKEND_URL` (for example `http://127.0.0.1:8000`, confirm the port), `BACKEND_DIR=../promptshield`, `BACKEND_API_KEY` (only if the backend needs one), `DEMO_MODE=false`.
+
+Every PHP API response uses one shape: `{ ok, data, error: { code, message }, source: "live" | "demo" }`.
+
+Use a 30 second timeout for scan and chat calls, and show a loading animation meanwhile.
+
+**Important for a security product:** if a live scan or chat call fails, show a clear error with a Retry button. Never replace it with a fake SAFE or BLOCKED result. Demo data appears only when `DEMO_MODE=true` or for features with no endpoint, always with a visible "Demo data" badge.
+
+## A4. What each screen uses
+
+| Screen | Source |
+|---|---|
+| Playground, Live Scanner | The backend's scan endpoint |
+| AI Assistant (`/assistant`) | The backend's chat endpoint |
+| Output inspection | The backend's output guard, if an endpoint exposes it |
+| How It Works | The real layers in `pipeline.py`, in their real order (expect normalizer, rules, similarity, classifier, LLM judge, output guard; verify this) |
+| Analytics: model quality | Real numbers from `metrics/*.json` and `eval/results.json`, labelled "Offline evaluation" |
+| Logs, Live Traffic, activity charts | Scans made through this website, recorded by PHP in SQLite (time, verdict, score, category, latency; no prompt text) |
+| Projects, API Keys, Policies, Attack Simulator | A real endpoint if one exists, otherwise demo |
+
+PHP may read only those named JSON files from `BACKEND_DIR`. Never build a file path from user input.
+
+The frontend does not read the Parquet files. They are the backend's training and test data.
+
+## A5. AI Assistant page with voice animation
+
+Add `/assistant` to the header and the dashboard sidebar.
+
+```
+resources/js/components/assistant/
+├── Assistant.tsx        chat window, text box, mic button
+├── VoiceAnimation.tsx   the animation; props: state, level (0 to 1)
+├── useMicLevel.ts       Web Audio AnalyserNode volume
+└── useSpeech.ts         speech-to-text and text-to-speech
+```
+
+**ANIMATION LINK:** `<PASTE THE LINK HERE>`
+
+If there is a link above, use that animation inside `VoiceAnimation.tsx` and keep the same props. Check its licence and dependencies and tell me. If there is no link, use the React Bits Orb (check it is in the registry) or write a small canvas orb, so I can swap it later.
+
+| State | Behaviour |
+|---|---|
+| idle | Slow, soft breathing |
+| listening | Grows and ripples with my voice level |
+| thinking | Smooth rotating motion while waiting for the backend |
+| speaking | Pulses while the reply is read aloud (drive it from speech events; browser speech output cannot be fed to the AnalyserNode) |
+
+- Use the Web Speech API. Speech recognition works in Chrome and Edge but not everywhere, so the text box must always work.
+- The microphone works only on `localhost` or HTTPS. Ask permission only when the mic button is pressed, and release it when stopped.
+- Chrome may send audio to an online speech service. Say so next to the mic button.
+- Show the firewall verdict on each message. Read aloud only replies the backend allowed. Add a mute button.
+
+## A6. Sign in and sign up
+
+- Email and password must really work: local accounts in `storage/auth.sqlite` using PDO, `password_hash`, `password_verify`, CSRF protection and `session_regenerate_id` after login. The dashboard requires login.
+- Show animated **Continue with Google** and **Continue with Discord** buttons on both pages, with each provider's official logo. I will add the authorization later. Create routes `/auth/google`, `/auth/discord` and their callbacks, put the logic in `app/Auth/OAuthProvider.php`, and mark the gaps `TODO(auth)`.
+- Add `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `DISCORD_CLIENT_ID` and `DISCORD_CLIENT_SECRET` to `.env.example`. While they are empty, clicking shows "Google sign-in is not connected yet" (or Discord). Never fake a successful login.
+- This replaces the Part B line about not showing OAuth options.
+
+## A7. Look and animation
+
+- Matte black everywhere (`#060708` base), glassmorphism, minimal, clean like Apple: large type, generous space, one focal animation per section.
+- Glass is only visible when something is behind it, so place soft, dim light fields behind glass panels. Include `-webkit-backdrop-filter`.
+- **Every button** is the single React component `AnimatedButton.tsx` (primary, secondary, ghost, danger) with hover, focus, press, loading, success, error and disabled states.
+- **Header:** `header.php` mounts `AnimatedHeader`: entrance animation, stronger glass on scroll, sliding pill on the active link, staggered mobile menu.
+- **Footer:** `footer.php` mounts `AnimatedFooter`: staggered reveal, moving gradient hairline, animated links and social icons. It shows **"Made by Souhardya"**.
+- **Landing page:** every section is animated by React.
+- Run only one WebGL canvas at a time, pause off-screen animations, and respect `prefers-reduced-motion`.
+
+PHP renders a normal link or button inside each mount point, so the page still works if JavaScript fails:
+
+```php
+<div data-react-component="AnimatedButton"
+     data-props='<?= htmlspecialchars(json_encode(["label" => "Get Started", "href" => "/register"]), ENT_QUOTES) ?>'>
+  <a href="/register">Get Started</a>
+</div>
+```
+
+React Bits: install real components, for example `npx shadcn@latest add @react-bits/BlurText-TS-TW`. Part B names many components. If one is not in the registry, do not invent an import: use the closest one or write your own, and tell me.
+
+## A8. Make it easy to fix
+
+- Small files, one job each, clear names, no duplicated logic.
+- Create `french-cat/docs/LINKING.md`: every connection point, its file, its `.env` variable and how to test it.
+- Log PHP and backend errors to `storage/logs/`. Show friendly messages in the browser, never stack traces or keys.
+- When I paste an error, find the root cause and fix it without rewriting unrelated files.
+
+## A9. Running it (Windows)
+
+Needs PHP 8.2+ with the `curl` and `pdo_sqlite` extensions enabled, Composer and Node.js.
+
+```
+# Terminal 1: backend (confirm the command in its README)
+cd promptshield
+.venv\Scripts\activate
+uvicorn app.main:app --port 8000
+
+# Terminal 2: frontend
+cd french-cat
+npm install
+npm run build
+php -S localhost:8080 -t public public/index.php
+```
+
+`public/index.php` is also the dev router, so it must `return false` for files that exist in `public/`. PHP loads assets through the Vite manifest in `public/build`.
+
+## A10. Work order (replaces Part B section 15)
+
+1. Read the backend. Report every endpoint (method, path, request, response) and which screens have no endpoint. No code yet.
+2. Scaffold `french-cat/`: router, layouts, design tokens, header, footer, `AnimatedButton`.
+3. Backend client and Playground, end to end. Show me one safe prompt and one injection prompt answered by the real backend.
+4. All other landing page sections.
+5. Login, registration and the OAuth stubs.
+6. AI Assistant with voice animation.
+7. Dashboard and its pages.
+8. Final check: `npm run build`, `npx tsc --noEmit`, `php -l` on every PHP file, every link and button, mobile widths, browser console.
+
+Do not say something works unless you ran it. Now start with step 1.
+
+---
+
+# PART B: DESIGN SPECIFICATION
+
+MASTER WEBSITE GENERATION PROMPT — FRENCH CAT
+
+Premium Matte-Black Glassmorphic AI Cybersecurity Platform
+
+ROLE: Act as a world-class frontend architect, senior PHP developer, React.js engineer, UI/UX designer, creative motion designer and design-system specialist.
+
+Your task is to design and develop an exceptionally polished, premium, fully responsive frontend for a cybersecurity SaaS platform named FRENCH CAT.
+
+This is not an ordinary website. It should look and feel like a combination of a premium Apple product, Linear, Vercel, Raycast and an elite cybersecurity platform.
+
+The final result should be visually impressive enough to make experienced developers, designers and hackathon judges stop and explore the website.
+
+I am particularly focused on frontend quality. Prioritize exceptional visual design, thoughtful interactions, beautiful animations, precise spacing, typography, glassmorphism and user experience.
+
+---
+
+1. PROJECT IDENTITY
+
+Product: FRENCH CAT
+
+Category: AI Security Firewall / LLM Security Platform
+
+Tagline: Detect. Test. Protect. Monitor.
+
+Main purpose:
+
+FRENCH CAT protects AI-powered applications against:
+
+- Prompt injection.
+- Jailbreak attempts.
+- System prompt extraction.
+- Indirect prompt injection.
+- Sensitive information disclosure.
+- Malicious tool instructions.
+- Unauthorized AI agent actions.
+
+FRENCH CAT has two primary audiences:
+
+Developers: They integrate FRENCH CAT into their AI applications through an API to inspect requests and enforce security decisions.
+
+Security Researchers: They use FRENCH CAT's testing laboratory to evaluate AI applications and test their defenses against controlled attacks.
+
+The website should communicate that FRENCH CAT is a serious, sophisticated cybersecurity product rather than an ordinary AI chatbot.
+
+2. MANDATORY TECHNOLOGY STACK
+
+Follow this exact architecture.
+
+Backend and website rendering
+
+- PHP 8.2 or newer.
+- Modular PHP templates.
+- Separate PHP files for every website section.
+- Separate PHP files for header and footer.
+- Composer where required.
+
+Frontend and animations
+
+- React.js.
+- React DOM.
+- TypeScript.
+- Vite for React compilation and asset bundling.
+- React Bits as the primary animated component library.
+- Tailwind CSS.
+- Custom CSS for advanced visual effects.
+
+Important architectural requirement
+
+I specifically want PHP and React working together.
+
+PHP must control the website structure and individual page sections. React must power animated components and interactive experiences.
+
+Do not convert this project into a Next.js-only application.
+
+Every major page section must have an independent PHP file. Even the header and footer must have their own PHP files.
+
+React should be mounted into PHP-rendered pages using separate React mount points.
+
+For example:
+
+"<div data-react-component="AnimatedHero"></div>"
+
+Use React hydration or "createRoot" appropriately. Do not attempt to render the same DOM section independently in both PHP and React.
+
+Keep PHP templates responsible for semantic page content and section composition, while React owns the interactive and animated widgets.
+
+3. DESIGN PHILOSOPHY
+
+This is the most important part of the entire project.
+
+I want a minimalistic matte-black finish with sophisticated glassmorphism.
+
+The visual identity should communicate:
+
+- Premium.
+- Futuristic.
+- Minimalist.
+- Sophisticated.
+- Technical.
+- Secure.
+- Elegant.
+- Professional.
+
+Avoid making it look like a generic gaming website or an overcrowded cyberpunk theme.
+
+The design should be dark, spacious, luxurious and visually controlled.
+
+Color palette
+
+Use the following exact design direction:
+
+Primary backgrounds
+
+- Main background: "#060708"
+- Secondary background: "#090C10"
+- Section background: "#0B0F14"
+- Elevated surface: "#10151B"
+- Card background: "rgba(255,255,255,0.035)"
+
+Glass surfaces
+
+- Glass background: "rgba(255,255,255,0.045)"
+- Glass hover: "rgba(255,255,255,0.075)"
+- Glass border: "rgba(255,255,255,0.10)"
+- Glass highlight: "rgba(255,255,255,0.16)"
+
+Use realistic backdrop blur, subtle reflection, restrained inner highlights and extremely soft shadows.
+
+Accent colors
+
+- Electric cyan: "#42DDF5"
+- Primary blue: "#3995FF"
+- Emerald: "#43E5A0"
+- Violet: "#A78BFA"
+- Warning amber: "#F5B942"
+- Danger red: "#FF5B65"
+
+Use cyan as the primary brand accent.
+
+Use emerald for safe and successful states, amber for warnings and red for dangerous events.
+
+Never use every accent color everywhere.
+
+Typography
+
+Use:
+
+- Inter or Geist Sans for general typography.
+- Geist Mono or JetBrains Mono for technical information, API examples and code.
+
+Typography should be precise, premium and highly readable.
+
+Large headings should have strong visual hierarchy.
+
+Use carefully controlled letter spacing, line height and font weight.
+
+Logo
+
+Create a distinctive FRENCH CAT symbol.
+
+Design direction:
+
+- Minimal geometric cat silhouette.
+- Integrated security shield.
+- Subtle cyan illumination.
+- Premium monochrome base.
+- Recognizable at small sizes.
+- Professional SaaS brand identity.
+
+Do not use cartoonish cat illustrations.
+
+Create a consistent logo system for the navigation, footer, login page and application dashboard.
+
+---
+
+4. REACT BITS — PRIMARY ANIMATION LIBRARY
+
+Reference the official library:
+
+https://www.reactbits.dev/
+
+Component directory:
+
+https://www.reactbits.dev/get-started/index
+
+Documentation:
+
+https://www.reactbits.dev/get-started/introduction
+
+This library is extremely important to the project.
+
+Use React Bits as the primary source for animated text, interactive backgrounds, glass components, card effects, navigation and micro-interactions.
+
+Inspect the official component implementations and installation instructions before using them.
+
+Prefer installing and adapting the actual React Bits source components instead of merely imitating their appearance.
+
+Use TypeScript and Tailwind variants where compatible.
+
+A. Text animations
+
+Use suitable combinations of:
+
+- Split Text.
+- Blur Text.
+- Shiny Text.
+- Gradient Text.
+- Decrypted Text.
+- Rotating Text.
+- Scroll Reveal.
+- Scroll Float.
+- Count Up.
+- True Focus.
+
+Suggested implementation:
+
+Hero heading should have a sophisticated word-by-word entrance animation.
+
+Supporting paragraphs should reveal through subtle blur and opacity transitions.
+
+Important section headings should animate when they enter the viewport.
+
+The rotating product capability text should smoothly transition between phrases.
+
+Technical security labels can use restrained decrypted-text animations.
+
+Do not animate every paragraph unnecessarily.
+
+B. Animated backgrounds
+
+Use suitable React Bits backgrounds and effects such as:
+
+- Cursor Grid.
+- Glow Cursor.
+- Noise.
+- Ribbons.
+- Swarm Cursor.
+- Particles or another suitable background effect available in the official library.
+- Laser Flow where appropriate.
+
+The primary hero should feature a very subtle animated background.
+
+Possible composition:
+
+- Matte black foundation.
+- Extremely subtle cyan light field.
+- Fine animated grid.
+- A restrained particle field.
+- Subtle spotlight following pointer movement.
+- A soft ambient glow surrounding the product visual.
+
+Never use an excessively bright background.
+
+C. Interactive card components
+
+Use:
+
+- Spotlight Card.
+- Tilted Card.
+- Border Glow.
+- Glare Hover.
+- Electric Border.
+- Glass Surface.
+- Fluid Glass.
+- Magic Bento.
+- Reflective Card where appropriate.
+
+Use these for feature cards, security metrics, API showcases and product demonstrations.
+
+Glass effects should look like real translucent surfaces, not ordinary gray cards with a blur filter.
+
+D. Buttons and micro-interactions
+
+Use relevant React Bits components:
+
+- Magnet.
+- Click Spark.
+- Star Border.
+- Specular Button.
+- Animated List.
+- Glide Select.
+- Status Mark.
+- Key Reveal.
+- Stepper.
+- Fold Send.
+- Bell Toggle where suitable.
+
+Every important interactive button must have carefully designed motion.
+
+Examples:
+
+Primary button:
+
+- Subtle magnetic cursor attraction.
+- Smooth highlight sweep.
+- Slight lift on hover.
+- Press compression.
+- Animated loading indicator.
+- Smooth success or error feedback.
+
+Secondary button:
+
+- Glass surface.
+- Subtle border illumination.
+- Smooth icon movement.
+- Soft hover response.
+
+API key creation button:
+
+- Smooth loading sequence.
+- Key generation reveal animation.
+- Copy-to-clipboard interaction.
+- Confirmation toast.
+- Masked key presentation after initial reveal.
+
+Login button:
+
+- Animated loading state.
+- Inline validation.
+- Success transition.
+- Proper disabled state while submitting.
+
+Do not use excessive spark effects on every button. Reserve special effects for primary actions.
+
+E. Navigation
+
+Consider the following React Bits components:
+
+- Pill Nav.
+- Staggered Menu.
+- Line Sidebar.
+- Card Nav.
+- Animated List.
+
+Use a smooth pill-shaped navigation interaction with an animated active indicator.
+
+On mobile, use a beautiful animated menu with staggered item entrances.
+
+---
+
+5. COMPLETE WEBSITE STRUCTURE
+
+Develop two connected experiences:
+
+1. Public marketing website.
+2. Authenticated FRENCH CAT application interface.
+
+Both must share the same design system.
+
+A. PUBLIC LANDING WEBSITE
+
+SECTION 1 — Header
+
+Create a premium floating glassmorphic navigation header.
+
+Requirements:
+
+- FRENCH CAT logo on the left.
+- Navigation links in the middle.
+- Login and Get Started actions on the right.
+- Sticky positioning.
+- Transparent background at the top.
+- Gradually enhanced glass background when scrolling.
+- Thin luminous border.
+- Animated active link.
+- Smooth mobile menu.
+
+Navigation:
+
+Home | Features | How It Works | Developers | Playground | Documentation
+
+Actions:
+
+Sign In | Get Started
+
+The header must be a separate PHP file.
+
+File: "header.php"
+
+SECTION 2 — Hero
+
+This is the most important visual section.
+
+Make it visually extraordinary while remaining minimalistic.
+
+Suggested content:
+
+Eyebrow:
+
+"AI SECURITY INFRASTRUCTURE • NEXT GENERATION"
+
+Main heading:
+
+Your AI deserves a firewall.
+
+Alternative rotating phrases:
+
+- Detect malicious instructions.
+- Stop prompt injection.
+- Protect AI applications.
+- Secure intelligent agents.
+
+Supporting description:
+
+"One intelligent security layer to detect prompt injection, prevent jailbreak attempts, and protect your AI applications from malicious instructions."
+
+Primary CTA:
+
+Explore the Firewall
+
+Secondary CTA:
+
+Open Security Playground
+
+Show a live-looking FRENCH CAT product interface beside or beneath the hero text.
+
+The product visual should include:
+
+- Security status indicator.
+- Animated request flow.
+- Safe / Suspicious / Blocked indicators.
+- Security engine visualization.
+- Threat detection activity.
+- Subtle glowing shield/cat symbol.
+
+The visual should resemble a sophisticated real SaaS product.
+
+Use React Bits text animations and an appropriate ambient background.
+
+Make the hero responsive and ensure the heading does not overflow on mobile.
+
+Separate PHP file:
+
+"hero.php"
+
+SECTION 3 — Trust / Product Highlights
+
+Create a slim premium feature strip.
+
+Possible labels:
+
+- Real-time threat detection.
+- API-first architecture.
+- Policy-driven protection.
+- Security testing laboratory.
+- Developer-friendly integration.
+
+Use subtle horizontal marquee movement.
+
+Do not invent company logos, customer names, certifications or adoption statistics.
+
+File:
+
+"trust-strip.php"
+
+SECTION 4 — The Problem
+
+Heading:
+
+AI is powerful. Its attack surface is growing.
+
+Explain the security risks through visually compelling cards.
+
+Cards:
+
+1. Prompt Injection.
+2. Jailbreak Attacks.
+3. System Prompt Extraction.
+4. Indirect Prompt Injection.
+5. Sensitive Data Exposure.
+6. Unauthorized Tool Usage.
+
+Each card should include:
+
+- Elegant icon.
+- Short explanation.
+- Subtle animated illustration.
+- Hover spotlight.
+- Smooth card elevation.
+
+Use Magic Bento or Spotlight Card where appropriate.
+
+File:
+
+"threats.php"
+
+SECTION 5 — How It Works
+
+Heading:
+
+One security layer. Multiple layers of defense.
+
+Show an interactive architecture diagram.
+
+Flow:
+
+USER REQUEST
+↓
+YOUR AI APPLICATION
+↓
+FRENCH CAT SECURITY API
+↓
+INPUT VALIDATION
+↓
+THREAT DETECTION
+↓
+RISK EVALUATION
+↓
+POLICY ENGINE
+↓
+ALLOW / REVIEW / BLOCK
+↓
+AUTHORIZED AI PROCESSING
+
+Show the different security stages through animated nodes and connector lines.
+
+Nodes should illuminate when hovered or selected.
+
+Add a small interactive demo where clicking an architecture stage reveals its explanation.
+
+Do not suggest that prompt classification alone prevents every AI attack.
+
+File:
+
+"how-it-works.php"
+
+SECTION 6 — Core Features
+
+Heading:
+
+Everything you need to secure your AI stack.
+
+Create a premium bento-grid layout.
+
+Main cards:
+
+01 — Real-Time Scanner
+
+Analyze incoming prompts and identify potentially malicious instructions.
+
+02 — Jailbreak Detection
+
+Identify attempts to manipulate AI safety restrictions.
+
+03 — System Prompt Protection
+
+Help detect unauthorized requests for internal configuration.
+
+04 — Threat Intelligence
+
+Monitor attack types, trends and suspicious activity.
+
+05 — Policy Engine
+
+Configure allow, review and block decisions.
+
+06 — Output Inspection
+
+Inspect model responses for sensitive information and policy violations.
+
+07 — Tool Guard
+
+Help developers enforce strict permissions around AI tool calls.
+
+08 — Security Analytics
+
+Analyze detection performance and security activity.
+
+Every card should have a carefully designed visual treatment.
+
+Use Spotlight Card, Tilted Card, Border Glow, animated icons and tasteful hover interactions.
+
+File:
+
+"features.php"
+
+SECTION 7 — Interactive Security Playground
+
+Heading:
+
+Test your AI's defenses before attackers do.
+
+Create an interactive playground preview.
+
+Layout:
+
+- Large glassmorphic testing panel.
+- Prompt input textarea.
+- Attack category selection.
+- Scan button.
+- Animated scanning state.
+- Result panel.
+
+Sample buttons:
+
+Safe Prompt
+
+Prompt Injection Test
+
+Jailbreak Test
+
+System Prompt Extraction Test
+
+Result states:
+
+SAFE — ALLOWED
+
+SUSPICIOUS — REVIEW REQUIRED
+
+MALICIOUS — BLOCKED
+
+Include:
+
+- Animated scanning line.
+- Security status transitions.
+- Risk score visualization.
+- Detection category.
+- Explanation.
+- Suggested action.
+
+Use clearly labelled demonstration fixtures until the actual backend is connected.
+
+Do not pretend an attack has actually been detected when displaying sample data.
+
+File:
+
+"playground.php"
+
+SECTION 8 — Developer Integration
+
+Heading:
+
+Security that fits into your existing AI stack.
+
+Explain how developers connect FRENCH CAT.
+
+Show a premium code panel with selectable language tabs:
+
+- Python.
+- JavaScript.
+- cURL.
+- PHP.
+
+Display syntax-highlighted integration examples.
+
+The code panel should have:
+
+- Glassmorphic container.
+- Copy button.
+- Animated active tab.
+- Subtle line numbers.
+- Smooth tab transition.
+
+Include a CTA:
+
+Explore API Documentation
+
+Show a small animated integration flow.
+
+File:
+
+"developer-integration.php"
+
+SECTION 9 — Security Analytics Preview
+
+Heading:
+
+See what your AI is facing.
+
+Create a sophisticated dashboard preview.
+
+Include:
+
+- Requests scanned.
+- Threats detected.
+- Requests blocked.
+- Detection latency.
+- Threat activity graph.
+- Security event table.
+- Firewall status.
+
+Use animated Count Up counters.
+
+Use smooth graph transitions.
+
+All data must be clearly marked as illustrative when it is demonstration data.
+
+File:
+
+"analytics-preview.php"
+
+SECTION 10 — Why FRENCH CAT
+
+Heading:
+
+Security should not be an afterthought.
+
+Four primary principles:
+
+- Defense in depth.
+- Developer-first integration.
+- Transparent security decisions.
+- Privacy-conscious architecture.
+
+Use spacious editorial layout, refined typography and minimal graphics.
+
+File:
+
+"why-french-cat.php"
+
+SECTION 11 — FAQ
+
+Create an interactive accordion.
+
+Questions:
+
+1. What is FRENCH CAT?
+2. How does prompt injection work?
+3. Does FRENCH CAT support different AI providers?
+4. Can I test my own AI chatbot?
+5. How do I integrate the API?
+6. Does FRENCH CAT store user prompts?
+7. Can FRENCH CAT guarantee complete security?
+8. Is FRENCH CAT open source?
+
+Smooth accordion animations are required.
+
+File:
+
+"faq.php"
+
+SECTION 12 — Final CTA
+
+Heading:
+
+Your AI. Your rules. Your protection.
+
+Description:
+
+"Build, test and protect your AI applications with FRENCH CAT."
+
+Actions:
+
+Get Started Free
+
+Explore Documentation
+
+Use a premium glassmorphic call-to-action panel with soft cyan illumination.
+
+File:
+
+"final-cta.php"
+
+SECTION 13 — Footer
+
+Create a comprehensive premium footer.
+
+The footer should include:
+
+Brand section:
+
+- FRENCH CAT logo.
+- Tagline.
+- Short product description.
+
+Product:
+
+- Overview.
+- Scanner.
+- Attack Simulator.
+- Security Policies.
+- Analytics.
+
+Developers:
+
+- API Documentation.
+- Integration Guide.
+- GitHub.
+- API Reference.
+
+Resources:
+
+- Documentation.
+- Security Research.
+- FAQ.
+- Contact.
+
+Legal:
+
+- Privacy Policy.
+- Terms of Service.
+- Security Disclosure.
+
+Bottom:
+
+- Copyright.
+- Version.
+- System status.
+- Social links.
+
+Include subtle hover animations and a refined glass/gradient treatment.
+
+The footer must be a separate PHP file.
+
+File:
+
+"footer.php"
+
+---
+
+6. LOGIN AND REGISTRATION EXPERIENCE
+
+These pages are extremely important.
+
+They should look like premium standalone experiences, not generic authentication forms.
+
+Login page
+
+Create a centered glassmorphic login card on a full matte-black background.
+
+Visual direction:
+
+- Large blurred cyan ambient light behind the card.
+- Subtle animated grid.
+- Floating glass panels.
+- Minimal cat-shield logo.
+- Beautifully styled inputs.
+- Elegant focus transitions.
+
+Content:
+
+"Welcome back."
+
+"Secure your AI infrastructure."
+
+Fields:
+
+- Email address.
+- Password.
+
+Actions:
+
+- Show/hide password.
+- Remember me.
+- Forgot password.
+- Sign In.
+- Create an account.
+
+Add smooth input focus animations, inline validation, loading indicators and accessible error messages.
+
+Separate file:
+
+"login.php"
+
+Registration page
+
+Heading:
+
+Build something secure.
+
+Supporting text:
+
+"Create your FRENCH CAT account and start protecting your AI applications."
+
+Fields:
+
+- Full name.
+- Email.
+- Password.
+- Confirm password.
+
+Include:
+
+- Password strength indicator.
+- Password visibility controls.
+- Terms acceptance.
+- Animated step progression if a multi-step layout is used.
+- Account creation button.
+- Existing account link.
+
+Use the same premium glass aesthetic as login.
+
+Separate file:
+
+"register.php"
+
+Do not display fake OAuth options unless they are genuinely implemented or explicitly presented as disabled demo options.
+
+---
+
+7. AUTHENTICATED APPLICATION DASHBOARD
+
+Once authenticated, users enter a completely different interface.
+
+The dashboard should look like professional cybersecurity software.
+
+Do not simply reuse the public landing page design.
+
+Keep the same brand identity, but use a dense, precise, efficient interface.
+
+Dashboard layout
+
+Sidebar
+
+Include:
+
+- Logo.
+- Workspace selector.
+- Overview.
+- Projects.
+- Live Scanner.
+- Attack Simulator.
+- Live Traffic.
+- Threat Intelligence.
+- Firewall Policies.
+- Logs & Audit.
+- Analytics.
+- API Keys.
+- Documentation.
+- Settings.
+
+The sidebar should have a premium matte-black surface and elegant active indicators.
+
+Responsive behavior:
+
+- Fixed sidebar on desktop.
+- Collapsible sidebar on tablets.
+- Animated drawer on mobile.
+
+Dashboard header
+
+Include:
+
+- Current page title.
+- Breadcrumbs.
+- Project selector.
+- Environment selector.
+- Notification center.
+- User profile menu.
+
+Dashboard overview
+
+Display metric cards:
+
+- Total Requests Scanned.
+- Threats Detected.
+- Requests Blocked.
+- Detection Rate.
+- Average Latency.
+
+Use Count Up animations.
+
+Create an animated threat activity chart with safe, suspicious and blocked events.
+
+Add:
+
+- Firewall status card.
+- Recent security events.
+- Recent policy decisions.
+- Quick actions.
+
+Use real backend data when connected. Use realistic but clearly labelled demo fixtures during frontend development.
+
+Projects page
+
+Include:
+
+- Project cards.
+- Project creation.
+- Project details.
+- Project status.
+- Environment labels.
+- API integration status.
+- Project actions.
+
+The Create Project action should open a beautiful animated modal or dedicated multi-step creation experience.
+
+Scanner page
+
+Include:
+
+- Prompt editor.
+- Sample prompt selector.
+- Scan button.
+- Result panel.
+- Risk score.
+- Detection categories.
+- Explanation.
+- Request history.
+
+Attack Simulator
+
+Include:
+
+- Test category selector.
+- Test suite selection.
+- Authorized target configuration.
+- Start test button.
+- Animated progress.
+- Test results.
+- Summary report.
+
+Threat Intelligence page
+
+Include:
+
+- Attack categories.
+- Recent detections.
+- Severity distribution.
+- Threat trends.
+- Detection explanations.
+
+Firewall Policies page
+
+Include:
+
+- Policy configuration.
+- Allow / Review / Block rules.
+- Threshold settings.
+- Project-specific policies.
+- Policy version history.
+
+Animated sliders, toggles and select controls are required.
+
+Logs and Audit page
+
+Include:
+
+- Search.
+- Category filters.
+- Risk filters.
+- Time-range selection.
+- Event details drawer.
+- Export report UI.
+
+API Keys page
+
+This page deserves special visual attention.
+
+Create a beautiful API credential management interface.
+
+Features:
+
+- Create API key.
+- Key name.
+- Project selection.
+- Environment selection.
+- Permissions selection.
+- Expiration settings where supported.
+- One-time key reveal.
+- Copy button.
+- Masked key display.
+- Rotate key.
+- Revoke key.
+
+When a new key is created, show an elegant animated sequence:
+
+1. User clicks Create API Key.
+2. Modal opens with a spring transition.
+3. User fills the form.
+4. Create button enters a loading state.
+5. Key reveal card animates into view.
+6. The secret is displayed once.
+7. Copy action triggers a success animation.
+8. The key is subsequently masked in the interface.
+
+Never display complete secret keys in future table views.
+
+All key creation actions must have real API integration contracts or clearly labelled mock-mode behavior.
+
+Settings page
+
+Include:
+
+- User profile.
+- Organization.
+- Appearance.
+- Notification settings.
+- Security settings.
+- Session management.
+
+---
+
+8. ANIMATION DESIGN SYSTEM
+
+Animations must feel consistent across the entire website.
+
+Do not add random animations with different timing and motion curves.
+
+Create a centralized animation system.
+
+Motion principles
+
+Use:
+
+- Spring motion for buttons and menus.
+- Fade and blur for entrance transitions.
+- Staggered reveal for lists.
+- Smooth hover illumination.
+- Subtle parallax for visual elements.
+- Elegant modal transitions.
+- Smooth page transitions.
+- Animated number changes.
+- SVG stroke animations.
+- Soft light sweeps.
+
+Timing
+
+Suggested guidelines:
+
+- Small button interactions: 140–220 ms.
+- Hover transitions: 180–260 ms.
+- Card transitions: 250–400 ms.
+- Modal transitions: 250–400 ms.
+- Section entrances: 450–800 ms.
+- Background ambient motion: slow and continuous.
+
+Avoid unnecessary motion lasting several seconds.
+
+Button interaction specification
+
+Every primary interactive button should have:
+
+- Default state.
+- Hover state.
+- Focus state.
+- Pressed state.
+- Loading state.
+- Success state when applicable.
+- Error state when applicable.
+- Disabled state.
+
+Do not make decorative elements appear clickable.
+
+Scroll animations
+
+Use viewport-based reveals.
+
+Elements should:
+
+- Enter smoothly.
+- Have subtle stagger.
+- Avoid sudden jumps.
+- Never cause layout shifts.
+
+Loading animations
+
+Create a consistent FRENCH CAT loading identity.
+
+Possible design:
+
+- Small cat-shield outline.
+- Cyan progress ring.
+- Subtle scanning line.
+- Animated status text.
+
+Motion accessibility
+
+Respect "prefers-reduced-motion".
+
+Provide simplified transitions for users who disable motion.
+
+Avoid forced smooth scrolling and excessive parallax.
+
+---
+
+9. FILE AND FOLDER STRUCTURE
+
+This requirement is mandatory.
+
+Do not put the entire website into one PHP file.
+
+Use a clean modular structure.
+
+Suggested project:
+
+french-cat/
+│
+├── public/
+│   ├── index.php
+│   ├── .htaccess
+│   ├── assets/
+│   │   ├── images/
+│   │   ├── icons/
+│   │   └── fonts/
+│   └── build/
+│
+├── app/
+│   ├── Views/
+│   │   ├── layouts/
+│   │   │   ├── main.php
+│   │   │   ├── auth-layout.php
+│   │   │   └── dashboard-layout.php
+│   │   │
+│   │   ├── partials/
+│   │   │   ├── header.php
+│   │   │   ├── footer.php
+│   │   │   ├── navbar.php
+│   │   │   ├── sidebar.php
+│   │   │   └── notification.php
+│   │   │
+│   │   ├── sections/
+│   │   │   ├── hero.php
+│   │   │   ├── trust-strip.php
+│   │   │   ├── threats.php
+│   │   │   ├── how-it-works.php
+│   │   │   ├── features.php
+│   │   │   ├── playground.php
+│   │   │   ├── developer-integration.php
+│   │   │   ├── analytics-preview.php
+│   │   │   ├── why-french-cat.php
+│   │   │   ├── faq.php
+│   │   │   └── final-cta.php
+│   │   │
+│   │   ├── pages/
+│   │   │   ├── home.php
+│   │   │   ├── login.php
+│   │   │   ├── register.php
+│   │   │   ├── dashboard.php
+│   │   │   ├── scanner.php
+│   │   │   ├── simulator.php
+│   │   │   ├── projects.php
+│   │   │   ├── threats.php
+│   │   │   ├── policies.php
+│   │   │   ├── logs.php
+│   │   │   ├── analytics.php
+│   │   │   ├── api-keys.php
+│   │   │   └── settings.php
+│   │
+│   └── Helpers/
+│       ├── view.php
+│       └── security.php
+│
+├── resources/
+│   ├── js/
+│   │   ├── main.tsx
+│   │   ├── components/
+│   │   │   ├── animations/
+│   │   │   ├── buttons/
+│   │   │   ├── backgrounds/
+│   │   │   ├── cards/
+│   │   │   ├── navigation/
+│   │   │   ├── modals/
+│   │   │   └── forms/
+│   │   │
+│   │   ├── sections/
+│   │   ├── dashboard/
+│   │   ├── auth/
+│   │   ├── hooks/
+│   │   ├── lib/
+│   │   └── styles/
+│   │
+│   ├── css/
+│   │   ├── app.css
+│   │   ├── design-tokens.css
+│   │   ├── glass.css
+│   │   ├── animations.css
+│   │   ├── responsive.css
+│   │   └── components.css
+│   │
+│   └── images/
+│
+├── routes/
+│   └── web.php
+│
+├── storage/
+│   └── logs/
+│
+├── vendor/
+│
+├── package.json
+├── vite.config.ts
+├── composer.json
+├── tsconfig.json
+├── .env.example
+├── .gitignore
+└── README.md
+
+This is the frontend-oriented architecture. Additional controllers, backend services, repositories and API integrations can be connected later.
+
+Every named PHP section must genuinely exist and be included by the correct page.
+
+Use reusable PHP layout templates rather than duplicating header and footer markup.
+
+Use a PHP routing approach with safe route mapping. Do not construct arbitrary include paths from user-supplied URLs.
+
+Do not mix all React components into one giant TypeScript file.
+
+---
+
+10. RESPONSIVENESS
+
+The website must be fully responsive.
+
+Support:
+
+- Large desktop.
+- Standard desktop.
+- Laptop.
+- Tablet.
+- Mobile.
+
+Desktop:
+
+- Spacious layouts.
+- Large premium typography.
+- Refined glass panels.
+- Complex animated visual elements where appropriate.
+
+Tablet:
+
+- Rebalanced grids.
+- Smaller typography.
+- Collapsible navigation.
+
+Mobile:
+
+- Single-column layouts.
+- Clean navigation drawer.
+- Properly sized controls.
+- Horizontally scrollable tabs only when useful.
+- Simplified background effects.
+- No horizontal overflow.
+
+Maintain excellent readability.
+
+Do not simply shrink the desktop website.
+
+Design responsive layouts intentionally.
+
+---
+
+11. FRONTEND FUNCTIONALITY REQUIREMENTS
+
+This is not a static design mockup.
+
+Every visible interface control must have meaningful behavior.
+
+Implement:
+
+- Working navigation.
+- Functional dropdowns.
+- Functional modal windows.
+- Animated accordions.
+- Form validation.
+- Password visibility.
+- Password strength indicator.
+- Copy-to-clipboard.
+- Search and filtering.
+- Selectable tabs.
+- Project creation interface.
+- API key generation interface.
+- Masked credentials.
+- Notification toasts.
+- Interactive playground.
+- Sidebar collapse.
+- Responsive menu.
+- Chart interaction.
+- Theme consistency.
+- Keyboard accessibility.
+
+For features requiring the backend:
+
+Build the complete frontend experience and clearly separate mock data from real API data.
+
+Use reusable service interfaces and API integration contracts.
+
+Never pretend that a frontend-only demo has successfully created real accounts, generated server-side credentials or blocked a real attack.
+
+Show an explicit demo-mode indicator wherever sample information is displayed.
+
+---
+
+12. PERFORMANCE AND ACCESSIBILITY
+
+Beautiful design must not destroy performance.
+
+Requirements:
+
+- Lazy-load heavy visual components.
+- Avoid unnecessary WebGL effects.
+- Do not run several particle simulations simultaneously.
+- Optimize images.
+- Avoid large blocking JavaScript bundles.
+- Dynamically load advanced animations where appropriate.
+- Use semantic HTML.
+- Use accessible form labels.
+- Provide visible keyboard focus.
+- Support screen readers.
+- Maintain sufficient color contrast.
+- Respect reduced-motion preferences.
+- Avoid expensive continuous animations on mobile.
+- Clean up event listeners and animation loops.
+
+Keep the interface smooth on ordinary laptops and mid-range mobile devices.
+
+Do not sacrifice functionality for visual effects.
+
+---
+
+13. SEO AND PROFESSIONAL FINISH
+
+For public pages, implement:
+
+- Proper page titles.
+- Meta descriptions.
+- Open Graph metadata.
+- Semantic headings.
+- Appropriate canonical URL support.
+- Favicon.
+- Custom 404 page.
+- Clean URLs.
+- Structured metadata where appropriate.
+
+Create a consistent brand identity across all pages.
+
+No broken links.
+
+No empty sections.
+
+No placeholder lorem ipsum.
+
+No unnecessary icons.
+
+No inconsistent border radii.
+
+No randomly selected gradients.
+
+No generic stock illustrations.
+
+No excessive decorative text.
+
+Every visual element should support the FRENCH CAT identity.
+
+---
+
+14. FINAL DESIGN QUALITY CHECKLIST
+
+Before considering the project finished, verify every item.
+
+[ ] Matte-black overall appearance.
+
+[ ] Sophisticated glassmorphism.
+
+[ ] Consistent cyan accent.
+
+[ ] Premium typography.
+
+[ ] Elegant FRENCH CAT logo.
+
+[ ] Beautiful animated navigation.
+
+[ ] Fully animated hero.
+
+[ ] React Bits components integrated.
+
+[ ] Subtle animated backgrounds.
+
+[ ] Beautiful glass cards.
+
+[ ] Smooth scroll reveals.
+
+[ ] Animated primary and secondary buttons.
+
+[ ] Premium login page.
+
+[ ] Premium registration page.
+
+[ ] Fully designed security dashboard.
+
+[ ] Interactive playground.
+
+[ ] Animated API key creation experience.
+
+[ ] Functional tabs and modals.
+
+[ ] Responsive layouts.
+
+[ ] Separate PHP file for every major section.
+
+[ ] Separate header and footer PHP files.
+
+[ ] Separate React component files.
+
+[ ] Proper Vite configuration.
+
+[ ] No broken asset paths.
+
+[ ] No browser console errors.
+
+[ ] Accessible interaction states.
+
+[ ] Reduced-motion support.
+
+[ ] No hardcoded fake security claims.
+
+[ ] No misleading demo data.
+
+[ ] Clear distinction between frontend demo and backend functionality.
+
+---
+
+15. HOW YOU MUST DELIVER THE PROJECT
+
+Do not respond with only a design explanation.
+
+I want actual implementation files.
+
+Follow this delivery process:
+
+STEP 1 — Architecture
+
+Present the complete folder structure.
+
+STEP 2 — Design System
+
+Create the global design tokens, typography, colors, glass surfaces, spacing and animation primitives.
+
+STEP 3 — PHP Foundation
+
+Create the PHP router, main layout, header, footer and independent section files.
+
+STEP 4 — React Foundation
+
+Configure React, TypeScript and Vite.
+
+Install and integrate the required React Bits components through the official instructions.
+
+STEP 5 — Landing Page
+
+Implement every landing-page section individually.
+
+STEP 6 — Authentication
+
+Implement separate login and registration pages.
+
+STEP 7 — Application Dashboard
+
+Implement the complete dashboard, sidebar and application pages.
+
+STEP 8 — Interactions
+
+Implement animations, modal states, controls, navigation, forms, API-key creation flow and playground interactions.
+
+STEP 9 — Responsive Polish
+
+Test desktop, tablet and mobile.
+
+STEP 10 — Final Verification
+
+Check all links, routes, imports, assets, CSS, PHP includes, React mount points, Vite builds and browser-console errors.
+
+Provide all files with their exact paths.
+
+If you cannot create files directly, output each file in a separate clearly labelled code block.
+
+Never silently omit a requested section.
+
+If output limits are reached, continue in logical batches while preserving the folder structure and naming.
+
+---
+
+16. FINAL CREATIVE DIRECTION
+
+I want the final website to feel like a premium cybersecurity product built by an exceptional design and engineering team.
+
+Imagine:
+
+- The elegance of Apple's product pages.
+- The precision of Linear.
+- The developer-oriented experience of Vercel.
+- The minimalism of Raycast.
+- The sophisticated motion of React Bits.
+- The clarity of a professional security operations platform.
+
+But the result must have its own identity.
+
+FRENCH CAT should feel original.
+
+I want visitors to experience a beautiful landing page, smooth section transitions, elegant glassmorphic login and registration, polished buttons, an impressive animated playground and a powerful cybersecurity dashboard.
+
+Make the website minimalistic but not empty.
+
+Make it animated but not distracting.
+
+Make it futuristic but not childish.
+
+Make it glassmorphic but not visually cluttered.
+
+Make it technical but extremely easy to understand.
+
+Make every interaction feel intentional.
+
+MOST IMPORTANT: Visual excellence, React Bits integration, modular PHP architecture and a consistent premium matte-black glassmorphic identity are non-negotiable requirements.
