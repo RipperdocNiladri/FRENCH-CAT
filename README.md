@@ -1,4 +1,4 @@
-# PromptShield
+# FRENCH CAT
 
 Real-time **Prompt Injection & Jailbreak Firewall** with layered detection, cascade routing, borderline LLM judging, and output canary/n-gram protection.
 
