@@ -36,7 +36,10 @@ The inspection pipeline combines normalization, rules, classification, and simil
 
 ## Web application
 
-[![Workspace overview with recent scan verdicts, blocked requests, and average latency](assets/screenshots/dashboard.png)](assets/screenshots/dashboard.png)
+| Workspace dashboard | AI Assistant |
+| :--- | :--- |
+| [![Workspace overview with recent scan verdicts, blocked requests, and average latency](assets/screenshots/dashboard.png)](assets/screenshots/dashboard.png) | [![AI Assistant with voice input, recent chats, and token usage](assets/screenshots/assistant.png)](assets/screenshots/assistant.png) |
+| Review recent scans, blocked requests, and latency. | Type or dictate a prompt and track token usage. |
 
 | Inspection vault | Plans and usage |
 | :--- | :--- |
